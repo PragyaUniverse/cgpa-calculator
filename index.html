@@ -105,11 +105,11 @@ nav button[aria-selected="true"]{background:var(--soft);color:var(--ink)}
 .tag{font-weight:600}
 input[type=range],input[type=range]:focus{background:none;border:0}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
-#landing{position:fixed;inset:0;z-index:20;background:radial-gradient(60% 45% at 50% 40%,#1a1430,#000 75%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;cursor:pointer;transition:opacity .45s,transform .45s}
+#landing{position:fixed;inset:0;z-index:20;background:radial-gradient(60% 45% at 50% 40%,#1a1430,#000 75%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;overflow:auto;transition:opacity .45s,transform .45s}
 #landing.gone{opacity:0;transform:scale(1.04);pointer-events:none}
 #landing h1{margin:0;font-size:clamp(40px,11vw,72px);font-weight:600;letter-spacing:-.03em;animation:in .7s ease backwards}
 #landing p{color:var(--mute);font-size:17px;animation:in .7s .12s ease backwards}
-#landing button{margin-top:18px;padding:13px 34px;border-radius:99px;font-weight:600;animation:in .7s .24s ease backwards}
+#landing button{margin-top:4px;padding:13px 34px;border-radius:99px;font-weight:600;animation:in .7s .24s ease backwards}
 
 /* minimal cartoon */
 :root,:root[data-theme="light"],:root[data-theme="dark"]{--line:#322b4a;--accent:#b79cff;--lime:#d7f871}
@@ -146,7 +146,9 @@ button.primary:active{transform:translate(4px,4px);box-shadow:0 0 0 var(--lime)}
   </svg>
   <h1>your cgpa, <span>no cap</span></h1>
   <p>upload · pick · flex</p>
-  <button class="primary" id="enter">let's go →</button>
+  <button class="primary" id="enter">continue as guest</button>
+  <button id="signin">sign in with google</button>
+  <p class="mute" id="signnote" role="status">guest data stays 3 days on this device</p>
 </div>
 
 <main inert>
@@ -185,6 +187,7 @@ button.primary:active{transform:translate(4px,4px);box-shadow:0 0 0 var(--lime)}
   </section>
   <div id="sems"></div>
   <div class="bar"><button id="addsem" hidden>＋ Semester</button><button id="clear" hidden>Clear all</button></div>
+  <p class="mute"><span id="who">Guest · saved on this device for 3 days</span> <button id="account" hidden>Sign in</button></p>
 </div>
 
 <div data-panel="past">
@@ -204,7 +207,7 @@ button.primary:active{transform:translate(4px,4px);box-shadow:0 0 0 var(--lime)}
     <div id="predsems"></div>
     <div id="future"></div>
     <div class="bar"><button class="primary" id="addfuture">＋ Future semester</button></div>
-    <details><summary class="mute">Breakdown</summary><div id="predlines" class="mute"></div></details>
+    <div id="predlines" class="mute"></div>
   </section>
 </div>
 
@@ -214,12 +217,12 @@ button.primary:active{transform:translate(4px,4px);box-shadow:0 0 0 var(--lime)}
     <div class="scale" id="scale"></div>
     <button id="addgrade">＋ Grade</button>
   </section>
-</div>
-
-<details class="card"><summary>How it's calculated</summary>
+  <details class="card"><summary>How it's calculated</summary>
   <p class="mute">CGPA = total (credits × grade points) ÷ total credits</p>
   <div id="working"></div>
 </details>
+</div>
+
 </main>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
@@ -237,7 +240,15 @@ function el(tag, props={}, ...kids){
   e.append(...kids);
   return e;
 }
-function save(){ try{ localStorage.setItem(KEY, JSON.stringify(state)); }catch{} }
+const KEEP_MS = 3*24*60*60*1000;   // guest entries expire 3 days after the last change
+// Paste your Firebase web config here to switch on sign-in (it is not a secret).
+const FIREBASE_CONFIG = null;
+let cloud = null, user = null, saveTimer = null;
+function save(){
+  state.savedAt = Date.now();
+  if(user){ clearTimeout(saveTimer); saveTimer = setTimeout(flush, 800); return; }
+  try{ localStorage.setItem(KEY, JSON.stringify(state)); }catch{}
+}
 function status(msg, bad){ $('status').textContent = msg; $('status').className = bad ? 'err' : 'mute'; }
 const num = v => { const n = parseFloat(v); return Number.isFinite(n) && n >= 0 ? n : 0; };
 
@@ -278,7 +289,7 @@ function predict(){
   $('predpill').hidden = !used;
   if(used) $('predpill').textContent = `Predicted ${(pts/cr).toFixed(2)}`;
   const box = $('predlines'); box.textContent = '';
-  [...(used ? lines : []), ...notes].forEach(x=>box.append(el('p', {textContent:x})));
+  notes.forEach(x=>box.append(el('p', {textContent:x})));
 }
 function slider(obj, key, label){
   const top = topPoints();
@@ -538,11 +549,77 @@ function addSemester(){
   state.sems.push({name:`Semester ${state.sems.length+1}`, rows:[{name:'',credits:3,grade:''}]});
   save(); render();
 }
-$('landing').onclick = () => {
+function enterApp(){
   $('landing').classList.add('gone');
   document.querySelector('main').inert = false;
   setTimeout(()=>$('landing').hidden = true, 450);
+}
+$('enter').onclick = enterApp;
+
+/* ---------- accounts ---------- */
+const freshState = () => ({sems:[], scale:DEFAULT_SCALE.map(x=>({...x}))});
+function readGuest(){
+  try{
+    const saved = JSON.parse(localStorage.getItem(KEY));
+    if(saved?.savedAt && Date.now() - saved.savedAt > KEEP_MS){ localStorage.removeItem(KEY); return null; }
+    return saved?.sems && saved?.scale ? saved : null;
+  }catch{ return null; }
+}
+function apply(next){
+  state = next || freshState(); backup = null; $('undo').hidden = true;
+  renderScale(); renderPrev(); renderFuture(); render();
+}
+async function flush(){
+  clearTimeout(saveTimer); saveTimer = null;
+  if(!user) return true;
+  try{ await cloud.save(user.uid, JSON.stringify(state)); return true; }
+  catch{ status('Could not save to your account. Check your connection.', true); return false; }
+}
+function showWho(){
+  $('who').textContent = user ? `${user.displayName || 'Signed in'} · saved to your account` : 'Guest · saved on this device for 3 days';
+  $('account').textContent = user ? 'Sign out' : 'Sign in';
+}
+async function onUser(u){
+  if(u){
+    try{
+      const json = await cloud.load(u.uid);
+      if(json) apply(JSON.parse(json));
+      user = u;
+      // A new account takes over what was typed as a guest.
+      if(!json && await flush()) localStorage.removeItem(KEY);
+      enterApp();
+    }catch{ $('signnote').textContent = 'Signed in, but your data could not be loaded. Reload to try again.'; return; }
+  } else if(user){ user = null; apply(readGuest()); }
+  showWho();
+}
+function useCloud(api){ cloud = api; $('account').hidden = false; cloud.onUser(onUser); }
+function signIn(){
+  if(!cloud){ $('signnote').textContent = 'Sign-in is coming soon. Use guest for now.'; return; }
+  cloud.signIn().catch(()=>{ $('signnote').textContent = 'Sign-in did not finish. Try again.'; status('Sign-in did not finish.', true); });
+}
+$('signin').onclick = signIn;
+$('account').onclick = async () => {
+  if(!user) return signIn();
+  if(await flush()) await cloud.signOut();
 };
+addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='hidden' && saveTimer) flush(); });
+async function startFirebase(){
+  const base = 'https://www.gstatic.com/firebasejs/10.12.2/firebase-';
+  const [app, au, fs] = await Promise.all(['app','auth','firestore'].map(n=>import(base+n+'.js')));
+  const fb = app.initializeApp(FIREBASE_CONFIG), auth = au.getAuth(fb), db = fs.getFirestore(fb);
+  const ref = uid => fs.doc(db, 'users', uid);
+  useCloud({
+    onUser: cb => au.onAuthStateChanged(auth, cb),
+    signIn: () => au.signInWithPopup(auth, new au.GoogleAuthProvider()),
+    signOut: () => au.signOut(auth),
+    load: async uid => (await fs.getDoc(ref(uid))).data()?.state,
+    save: (uid, json) => fs.setDoc(ref(uid), {state:json, updatedAt:fs.serverTimestamp()})
+  });
+}
+// Accounts exist only on the public site; claude.ai blocks the sign-in scripts.
+if(window.claude) $('signin').hidden = true;
+else if(FIREBASE_CONFIG) startFirebase().catch(()=>{ $('signnote').textContent = 'Sign-in could not load. Use guest for now.'; });
+
 $('scan').onclick = scan;
 $('files').onchange = scan;
 $('undo').onclick = function(){ [state.sems, state.scale] = JSON.parse(backup); this.hidden = true; save(); renderScale(); render(); status(''); };
@@ -570,7 +647,8 @@ for(const t of ['dragover','dragleave','drop']) $('drop').addEventListener(t, e=
 
 function start(data){
   try{
-    const saved = data?.sems ? data : JSON.parse(localStorage.getItem(KEY));
+    let saved = data?.sems ? data : JSON.parse(localStorage.getItem(KEY));
+    if(saved?.savedAt && Date.now() - saved.savedAt > KEEP_MS){ localStorage.removeItem(KEY); saved = null; }
     if(saved?.sems && saved?.scale) state = saved;
     // Replace an earlier default scale if it was never edited.
     if(['O10,A+9,A8,B+7,B6,C5,P4,F0','A+10,A9,B+8,B7,C6,D5,F0'].includes(state.scale.map(x=>x.g+x.p).join())) state.scale = DEFAULT_SCALE.map(x=>({...x}));
