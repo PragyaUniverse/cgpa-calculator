@@ -131,9 +131,6 @@ button.primary:active{transform:translate(4px,4px);box-shadow:0 0 0 var(--lime)}
 @keyframes float{50%{translate:0 -10px}}
 @keyframes boing{40%{scale:1.2 .85}70%{scale:.93 1.08}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
-.mrow{display:grid;grid-template-columns:1fr 72px 10px 72px 34px;gap:6px;align-items:center;margin-bottom:8px}
-.mrow span{text-align:center;color:var(--mute)}
-#mtotal{font-size:26px;font-weight:800;margin:10px 0 0}
 #screen{width:100%;font-size:28px;text-align:right}
 #answer{text-align:right;min-height:1.45em;font-size:18px;color:var(--mute)}
 .keys{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:8px}
@@ -218,12 +215,6 @@ button.primary:active{transform:translate(4px,4px);box-shadow:0 0 0 var(--lime)}
 </div>
 
 <div data-panel="calc">
-  <section class="card">
-    <p><b>Marks</b> <span class="mute">got / out of</span></p>
-    <div id="marks"></div>
-    <div class="bar"><button id="addmark">＋ Row</button><button id="clearmarks">Reset</button></div>
-    <p id="mtotal" role="status"></p>
-  </section>
   <section class="card">
     <p><b>Calculator</b></p>
     <input id="screen" inputmode="none" autocomplete="off" aria-label="Calculation">
@@ -479,31 +470,7 @@ const PREV = {pcr:'cr', pcg:'cgpa', ppt:'pts'};
 function renderPrev(){ for(const [id,k] of Object.entries(PREV)) $(id).value = state.prev?.[k] ?? ''; }
 for(const [id,k] of Object.entries(PREV)) $(id).oninput = function(){ (state.prev ||= {})[k] = this.value; save(); totals(); };
 
-/* ---------- marks and calculator ---------- */
-function marksTotal(){
-  let got = 0, max = 0, over = false;
-  for(const m of state.marks){
-    if(m.got === '' || !num(m.max)) continue;
-    got += num(m.got); max += num(m.max); over ||= num(m.got) > num(m.max);
-  }
-  $('mtotal').textContent = max ? `${fmt(got)} / ${fmt(max)} = ${(got/max*100).toFixed(2)}%` : '';
-  if(over) $('mtotal').append(el('span', {className:'mute err', textContent:' Check: a score is above its maximum.'}));
-}
-const newMark = () => ({name:'', got:'', max:100});
-function renderMarks(){
-  if(!state.marks?.length) state.marks = [newMark()];
-  const root = $('marks'); root.textContent = '';
-  state.marks.forEach((m,i)=>{
-    const field = (key, props) => el('input', {...props, value:m[key], oninput(){ m[key]=this.value; save(); marksTotal(); }});
-    root.append(el('div', {className:'mrow'},
-      field('name', {placeholder:'Subject', ariaLabel:'Subject'}),
-      field('got', {type:'number', min:0, inputMode:'decimal', ariaLabel:'Marks scored'}),
-      el('span', {textContent:'/'}),
-      field('max', {type:'number', min:0, inputMode:'decimal', ariaLabel:'Maximum marks'}),
-      el('button', {className:'icon', textContent:'×', ariaLabel:'Remove row', onclick(){ state.marks.splice(i,1); save(); renderMarks(); }})));
-  });
-  marksTotal();
-}
+/* ---------- calculator ---------- */
 /* + - * / and brackets, worked out without eval. Returns null if the sum is incomplete or invalid. */
 function calculate(text){
   const t = text.replace(/×/g,'*').replace(/÷/g,'/').replace(/−/g,'-').replace(/\s/g,'').match(/\d*\.?\d+|\d+\.|./g) || [];
@@ -537,8 +504,6 @@ function press(key){
   $('keys').append(el('button', {textContent:k, className:k==='=' ? 'primary' : '', ariaLabel:k==='⌫' ? 'Delete' : k==='C' ? 'Clear' : k, onclick(){ press(k); }})));
 $('screen').oninput = preview;
 $('screen').onkeydown = e => { if(e.key==='Enter') press('='); };
-$('addmark').onclick = () => { state.marks.push(newMark()); save(); renderMarks(); };
-$('clearmarks').onclick = () => { state.marks = []; renderMarks(); save(); };
 
 /* ---------- reading files ---------- */
 async function readPdf(file){
@@ -952,7 +917,7 @@ $('addgrade').onclick = () => { state.scale.push({g:'',p:0}); save(); renderScal
 $('clear').onclick = function(){
   if(!clearArmed){ clearArmed = true; this.textContent = 'Tap again to clear'; setTimeout(()=>{ clearArmed=false; this.textContent='Clear all'; }, 4000); return; }
   clearArmed = false; this.textContent = 'Clear all';
-  state.sems = []; delete state.prev; delete state.future; delete state.marks; renderMarks(); save(); renderPrev(); renderFuture(); render(); status('');
+  state.sems = []; delete state.prev; delete state.future; delete state.marks; save(); renderPrev(); renderFuture(); render(); status('');
 };
 for(const t of ['dragover','dragleave','drop']) $('drop').addEventListener(t, e=>{
   e.preventDefault();
@@ -969,7 +934,7 @@ function start(data){
     // Replace an earlier default scale if it was never edited.
     if(['O10,A+9,A8,B+7,B6,C5,P4,F0','A+10,A9,B+8,B7,C6,D5,F0'].includes(state.scale.map(x=>x.g+x.p).join())) state.scale = DEFAULT_SCALE.map(x=>({...x}));
   }catch{}
-  renderScale(); renderPrev(); renderFuture(); renderMarks(); render();
+  renderScale(); renderPrev(); renderFuture(); render();
 }
 window.claude?.hot?.snapshot(()=>state);
 window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data);
