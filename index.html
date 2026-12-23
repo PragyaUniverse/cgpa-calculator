@@ -376,7 +376,8 @@ function totals(){
   (lines.length ? lines : ['Nothing to calculate yet.']).forEach(x=>box.append(el('p', {textContent:x})));
 }
 
-const optLabel = o => [o.code, o.name].filter(Boolean).join(' – ');
+// Subject names are shown without their codes (CS501, 21CSC301J and the like).
+const optLabel = o => String(o.name || '').replace(/\b(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9-]{5,12}\b/g,'').replace(/^[\s–:-]+|[\s–:-]+$/g,'').replace(/\s{2,}/g,' ') || o.code || '';
 
 // Picking a subject also picks its matching lab; the lab dropdown can still be changed.
 function pairLab(sem, theory, picked){
@@ -857,6 +858,7 @@ function start(data){
     let saved = data?.sems ? data : JSON.parse(localStorage.getItem(KEY));
     if(saved?.savedAt && Date.now() - saved.savedAt > KEEP_MS){ localStorage.removeItem(KEY); saved = null; }
     if(saved?.sems && saved?.scale) state = saved;
+    state.sems.flatMap(x=>x.rows).forEach(r=>{ r.name = String(r.name || '').replace(/^(?:[A-Z]{2,6} )?[A-Z0-9-]*\d[A-Z0-9-]* – /,''); });
     // Replace an earlier default scale if it was never edited.
     if(['O10,A+9,A8,B+7,B6,C5,P4,F0','A+10,A9,B+8,B7,C6,D5,F0'].includes(state.scale.map(x=>x.g+x.p).join())) state.scale = DEFAULT_SCALE.map(x=>({...x}));
   }catch{}
