@@ -63,6 +63,9 @@ nav button[aria-selected="true"]{background:var(--card);color:var(--ink)}
 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
 .fields label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute)}
 .fields input{color:var(--ink);font-size:18px}
+.past{padding:0 0 12px;margin-bottom:12px;border-bottom:1px solid var(--line)}
+.past .fields{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.past .fields input{width:100%;min-width:0}
 .slide{display:grid;grid-template-columns:1fr 84px 34px;gap:4px 8px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
 .slide:first-child{border-top:0}
 .slide .title{font-weight:700;min-width:0}.slide .title input{width:100%;font-weight:700}
@@ -195,12 +198,10 @@ button.primary:active{transform:translate(4px,4px);box-shadow:0 0 0 var(--lime)}
 
 <div data-panel="past">
   <section class="card">
-    <div class="fields">
-      <label>Total credits<input type="number" min="0" step="0.5" id="pcr" inputmode="decimal"></label>
-      <label>CGPA<input type="number" min="0" step="0.01" id="pcg" inputmode="decimal"></label>
-      <label>or points scored<input type="number" min="0" step="0.5" id="ppt" inputmode="decimal"></label>
-    </div>
-    <p class="mute">Only semesters you haven't added under Subjects.</p>
+    <div id="past"></div>
+    <button id="addpast">＋ Add semester</button>
+    <p><b id="pasttotal"></b></p>
+    <p class="mute">Each past semester needs its credits and its SGPA (or points). Skip the ones already under Subjects.</p>
   </section>
 </div>
 
@@ -336,12 +337,55 @@ function stepper(input, set){
     el('button', {textContent:'＋', ariaLabel:'More credits', onclick(){ bump(1); }}));
 }
 
-/* Earlier semesters entered as totals. Typed credit points win over CGPA. */
+/* Earlier semesters, one by one: credits with either SGPA or points. */
+const typed = v => v !== undefined && v !== '';
+function pastSem(p){
+  const cr = num(p.cr);
+  if(!cr || !(typed(p.pts) || typed(p.sgpa))) return null;
+  return {cr, pts: Math.min(typed(p.pts) ? num(p.pts) : num(p.sgpa)*cr, topPoints()*cr)};
+}
 function previous(){
-  const p = state.prev || {}, cr = num(p.cr);
-  const typed = v => v !== undefined && v !== '';
-  if(!cr || !(typed(p.pts) || typed(p.cgpa))) return {cr:0, pts:0};
-  return {cr, pts: typed(p.pts) ? num(p.pts) : num(p.cgpa)*cr};
+  return (state.past||[]).reduce((a,p)=>{ const t = pastSem(p); if(t){ a.cr += t.cr; a.pts += t.pts; a.n++; } return a; }, {cr:0, pts:0, n:0});
+}
+function renderPast(){
+  if(!state.past?.length) state.past = [{name:'Semester 1', cr:'', sgpa:'', pts:''}];
+  const root = $('past'); root.textContent = '';
+  state.past.forEach((p,i)=>{
+    const boxes = {};
+    const field = (label, key, step) => {
+      boxes[key] = el('input', {type:'number', min:0, step, value:p[key] ?? '', inputMode:'decimal', id:`past-${key}-${i}`, oninput(){
+        p[key] = this.value;
+        const other = {sgpa:'pts', pts:'sgpa'}[key];   // SGPA and points say the same thing, so keep only the last one typed
+        if(other){ p[other] = ''; boxes[other].value = ''; }
+        save(); totals();
+      }});
+      return el('label', {}, label, boxes[key]);
+    };
+    root.append(el('div', {className:'past'},
+      el('div', {className:'semhead'},
+        el('input', {value:p.name, ariaLabel:'Semester name', oninput(){ p.name=this.value; save(); totals(); }}),
+        el('button', {className:'icon', textContent:'×', ariaLabel:'Remove past semester', onclick(){ state.past.splice(i,1); save(); renderPast(); totals(); }})),
+      el('div', {className:'fields'}, field('Credits','cr',0.5), field('SGPA','sgpa',0.01), field('or points','pts',0.5)),
+      el('p', {className:'mute', id:'past-note-'+i})));
+  });
+}
+function pastNotes(){
+  const top = topPoints();
+  (state.past||[]).forEach((p,i)=>{
+    const note = $('past-note-'+i);
+    if(!note) return;
+    const t = pastSem(p);
+    $('past-pts-'+i).placeholder = t && !typed(p.pts) ? fmt(t.pts) : '';
+    $('past-sgpa-'+i).placeholder = t && !typed(p.sgpa) ? (t.pts/t.cr).toFixed(2) : '';
+    const tooHigh = num(p.sgpa) > top || (num(p.cr) && num(p.pts) > top*num(p.cr));
+    const twice = t && state.sems.some(x=>x.name.trim().toLowerCase()===String(p.name).trim().toLowerCase() && tally(x.rows).cr);
+    note.textContent = tooHigh ? `The highest possible SGPA is ${top}, so ${top} is used.`
+      : twice ? `${p.name} also has grades under Subjects, so it is counted twice.`
+      : !t && (p.cr || p.sgpa || p.pts) ? 'Fill in credits and SGPA (or points).' : '';
+    note.hidden = !note.textContent;
+  });
+  const all = previous();
+  $('pasttotal').textContent = all.cr ? `${all.n} semester${all.n>1?'s':''} · ${fmt(all.cr)} credits · CGPA ${(all.pts/all.cr).toFixed(2)}` : '';
 }
 const topPoints = () => Math.max(0, ...state.scale.map(x=>x.p));
 const fmt = n => String(Math.round(n*100)/100);
@@ -349,7 +393,8 @@ function totals(){
   const lines = [], prev = previous();
   let all = [];
   const line = (label, pts, cr) => lines.push(`${label}: ${fmt(pts)} points ÷ ${fmt(cr)} credits = ${(pts/cr).toFixed(2)}`);
-  if(prev.cr) line('Previous semesters', prev.pts, prev.cr);
+  (state.past||[]).forEach(p=>{ const t = pastSem(p); if(t) line(p.name || 'Past semester', t.pts, t.cr); });
+  pastNotes();
   state.sems.forEach((s,i)=>{
     const t = tally(s.rows); all.push(...s.rows);
     const out = $('sg'+i);
@@ -472,9 +517,7 @@ function renderScale(){
     el('button', {textContent:'×', ariaLabel:'Remove grade', onclick(){ state.scale.splice(i,1); save(); renderScale(); render(); }}))));
 }
 
-const PREV = {pcr:'cr', pcg:'cgpa', ppt:'pts'};
-function renderPrev(){ for(const [id,k] of Object.entries(PREV)) $(id).value = state.prev?.[k] ?? ''; }
-for(const [id,k] of Object.entries(PREV)) $(id).oninput = function(){ (state.prev ||= {})[k] = this.value; save(); totals(); };
+$('addpast').onclick = () => { state.past.push({name:`Semester ${state.past.length+1}`, cr:'', sgpa:'', pts:''}); save(); renderPast(); totals(); $('past-cr-'+(state.past.length-1)).focus(); };
 
 /* ---------- calculator ---------- */
 /* + - * / and brackets, worked out without eval. Returns null if the sum is incomplete or invalid. */
@@ -940,7 +983,7 @@ $('addgrade').onclick = () => { state.scale.push({g:'',p:0}); save(); renderScal
 $('clear').onclick = function(){
   if(!clearArmed){ clearArmed = true; this.textContent = 'Tap again to clear'; setTimeout(()=>{ clearArmed=false; this.textContent='Clear all'; }, 4000); return; }
   clearArmed = false; this.textContent = 'Clear all';
-  state.sems = []; delete state.prev; delete state.future; delete state.marks; save(); renderPrev(); renderFuture(); render(); status('');
+  state.sems = []; delete state.prev; delete state.past; delete state.future; delete state.marks; save(); renderPast(); renderFuture(); render(); status('');
 };
 for(const t of ['dragover','dragleave','drop']) $('drop').addEventListener(t, e=>{
   e.preventDefault();
@@ -956,9 +999,14 @@ function start(data){
     state.sems.flatMap(x=>x.rows).forEach(r=>{ r.name = String(r.name || '').replace(/^(?:[A-Z]{2,6} )?[A-Z0-9-]*\d[A-Z0-9-]* – /,''); });
     // Replace an earlier default scale if it was never edited.
     if(['O10,A+9,A8,B+7,B6,C5,P4,F0','A+10,A9,B+8,B7,C6,D5,F0'].includes(state.scale.map(x=>x.g+x.p).join())) state.scale = DEFAULT_SCALE.map(x=>({...x}));
+    if(state.prev && Object.values(state.prev).some(typed)){
+      const {cr='', cgpa='', pts=''} = state.prev;
+      state.past = [{name:'Earlier semesters', cr, sgpa:typed(pts) ? '' : cgpa, pts}, ...(state.past||[])];
+    }
+    delete state.prev;
     if(!state.auditRule){ state.sems.flatMap(x=>x.rows).forEach(noAudit); state.auditRule = true; }
   }catch{}
-  renderScale(); renderPrev(); renderFuture(); render();
+  renderScale(); renderPast(); renderFuture(); render();
 }
 window.claude?.hot?.snapshot(()=>state);
 window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data);
