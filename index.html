@@ -404,7 +404,7 @@ function rowEl(sem, r){
     }
     const taken = new Set(state.sems.flatMap(s=>s.rows).filter(x=>x!==r && x.options && x.name).map(x=>x.name));
     const sel = el('select', {ariaLabel:'Choose elective'});
-    sel.append(el('option', {value:'', textContent:'Choose your subject…'}));
+    sel.append(el('option', {value:'', textContent:`Choose ${r.slot || 'your subject'}…`}));
     r.options.forEach((o,i)=>sel.append(el('option', {value:String(i), textContent:optLabel(o), disabled:taken.has(optLabel(o))})));
     sel.append(el('option', {value:'other', textContent:'Other (type the name)'}));
     sel.value = r.choice ?? '';
@@ -439,6 +439,11 @@ function rowEl(sem, r){
   return el('div', {className:'sub'}, el('div', {className:'subtop'}, name, stepper(cr, v=>{ r.credits=v; save(); totals(); }), del), chips);
 }
 
+function addChoice(sem, lab){
+  const n = sem.rows.filter(r=>r.options && isLab(r.slot)===lab).length + 1, credits = lab ? 1 : 3;
+  sem.rows.push({slot:`Elective ${lab ? 'lab ' : ''}${n}`, options:[], choice:'', name:'', credits, slotCredits:credits, grade:''});
+  save(); render();
+}
 function render(){
   const root = $('sems'); root.textContent = '';
   state.sems.forEach((sem,i)=>{
@@ -450,7 +455,8 @@ function render(){
     sem.rows.forEach(r=>card.append(rowEl(sem,r)));
     card.append(el('div', {className:'bar'},
       el('button', {textContent:'＋ Subject', onclick(){ sem.rows.push({name:'',credits:3,grade:''}); save(); render(); }}),
-      el('button', {textContent:'＋ Elective', onclick(){ sem.rows.push({slot:'Elective', options:[], choice:'', name:'', credits:3, slotCredits:3, grade:''}); save(); render(); }}),
+      el('button', {textContent:'＋ Elective', onclick(){ addChoice(sem, false); }}),
+      el('button', {textContent:'＋ Elective lab', onclick(){ addChoice(sem, true); }}),
       el('button', {textContent:'Lab', onclick(){ sem.rows.push({lab:true,name:'',credits:1,grade:''}); save(); render(); }})));
     root.append(card);
   });
@@ -572,6 +578,7 @@ Reply with only JSON in this shape:
 {"semesters":[{"name":"Semester 5","subjects":[{"code":"CS501","name":"Operating Systems","credits":4}],"electives":[{"slot":"Professional Elective I","credits":3,"options":[{"code":"CS511","name":"Data Mining","credits":3}]}]}],"gradeScale":[{"grade":"O","points":10}]}
 Rules:
 - "subjects" are courses with no choice: core, hard core, professional core and compulsory courses, including their labs. Never list them as options.
+- Short names such as DE-1, DE-2, PE-1 or OE-1 are elective slots. Give every one its own entry, and each of their labs its own entry too.
 - "electives" has one entry per place where the student chooses: electives AND semi core (soft core) subjects. Use the document's own wording for "slot".
 - A course is a choice only if the document shows it as one. Do not turn every row into an elective.
 - When chosen subjects have labs, give the lab its own "electives" entry, with a slot name containing "Lab" and every lab option, even if the lab has no slot row of its own.
@@ -638,6 +645,22 @@ function inlineOptions(line){
 // a short capitalised line inside an elective list, with no code or credits beside it
 const looksLikeTitle = name => /^[A-Z][A-Za-z0-9&()'.+# -]*[A-Za-z0-9)+#]$/.test(name) && name.split(' ').length <= 9
   && !/\b(department|university|college|institute|faculty|school|syllabus|regulation|page|scheme|curriculum|semester|total|note|courses?|credits?|code|title|category)\b/i.test(name);
+// Short names (DE-1, PE II, OE-1 Lab) written out in full, and slot numbers in Roman
+// numerals so they are not mistaken for hours or credits.
+const SHORT = {DE:'Department', PE:'Professional', OE:'Open'};
+const SLOT_NO = ['','I','II','III','IV','V','VI','VII','VIII'];
+function expandShort(line){
+  return line
+    .replace(/\b(DE|PE|OE)\s*[-–_]?\s*(?:(LAB|Lab|lab)\s*[-–_]?\s*)?(VIII|VII|VI|IV|V|III|II|I|[1-8])(?![A-Za-z0-9])(\s*[-–]?\s*(?:LAB|Lab|lab)\b)?/g,
+      (m,kind,lab1,n,lab2) => `${SHORT[kind]} Elective ${lab1||lab2 ? 'Lab ' : ''}${SLOT_NO[n] || n}`)
+    .replace(/\b(DE|PE|OE)s?\b(?=\s*[-–:]?\s*(?:[Ll]ist|LIST|[Cc]ourses|COURSES|[Ll]ab|LAB))/g, (m,kind) => `${SHORT[kind]} Elective`)
+    .replace(/(\b[Ll]ist [Oo]f )(DE|PE|OE)s?\b/g, (m,start,kind) => `${start}${SHORT[kind]} Electives`)
+    .replace(/(electives?(?:\s*lab(?:oratory)?)?)(\s*[-–]\s*|\s+)([1-8])(?![A-Za-z0-9.])(?=((?:\s+[\d.]+)*))/gi, (m,word,gap,n,rest) => {
+      const more = rest.trim() ? rest.trim().split(/\s+/).length : 0;
+      const isSlot = /[-–]/.test(gap) || more===1 || more>=4 || (more===0 && !LIST_MARK.test(line));
+      return isSlot ? `${word} ${SLOT_NO[n]}` : m;
+    });
+}
 function parseLine(line){
   let t = line.replace(/[|\[\]_]+/g,' ').replace(/\s+/g,' ').trim().replace(LIST_MARK, '');
   const code = (t.match(/^([A-Z]{2,6}[- ]\d{2,4}[A-Z]?|(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9-]{4,12})(?=\s)/)||[''])[0];
@@ -654,7 +677,8 @@ function parseSyllabus(lines, hint){
   const current = () => sem || (sems.push(sem = {name:'My subjects', subjects:[], electives:[]}), sem);
   const endList = () => { if(group?.options.length) group = null; };   // a list with nothing in it yet is still being introduced
   const id = c => `${(c.code || c.name).toLowerCase()}|${isLab(c.name)}`;
-  for(const line of lines){
+  for(const raw of lines){
+    const line = expandShort(raw);
     const head = line.match(/\b(?:semester|sem)\b\s*[-–:.]?\s*\b(viii|vii|vi|iv|v|iii|ii|i|[1-8])\b/i);
     if(head && line.length < 60){
       const n = toNum(head[1]);
