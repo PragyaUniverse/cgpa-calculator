@@ -378,13 +378,27 @@ function totals(){
 
 const optLabel = o => [o.code, o.name].filter(Boolean).join(' – ');
 
+// Picking a subject also picks its matching lab; the lab dropdown can still be changed.
+function pairLab(sem, theory, picked){
+  if(isLab(theory.slot)) return;
+  const base = text => String(text).toLowerCase().replace(/\b(lab(oratory)?|practicals?)\b/g,'').replace(/[^a-z0-9]/g,'');
+  sem.rows.filter(x=>x.pairedWith===theory.slot).forEach(x=>Object.assign(x, {choice:'', name:'', pairedWith:''}));
+  if(!picked) return;
+  for(const lab of sem.rows){
+    if(!lab.options || lab.choice || !isLab(lab.slot)) continue;
+    const i = lab.options.findIndex(o=>base(o.name)===base(picked.name));
+    if(i < 0) continue;
+    Object.assign(lab, {choice:String(i), name:optLabel(lab.options[i]), credits:num(lab.options[i].credits) || lab.slotCredits, pairedWith:theory.slot});
+    return;
+  }
+}
 function rowEl(sem, r){
   const name = el('div', {className:'name'});
   if(r.options){
     name.append(el('span', {className:'tag', textContent:r.slot || 'Elective'}));
     const taken = new Set(state.sems.flatMap(s=>s.rows).filter(x=>x!==r && x.options && x.name).map(x=>x.name));
     const sel = el('select', {ariaLabel:'Choose elective'});
-    sel.append(el('option', {value:'', textContent:'Choose your elective…'}));
+    sel.append(el('option', {value:'', textContent:'Choose your subject…'}));
     r.options.forEach((o,i)=>sel.append(el('option', {value:String(i), textContent:optLabel(o), disabled:taken.has(optLabel(o))})));
     sel.append(el('option', {value:'other', textContent:'Other (type the name)'}));
     sel.value = r.choice ?? '';
@@ -394,6 +408,7 @@ function rowEl(sem, r){
       r.name = o ? optLabel(o) : '';
       if(o && num(o.credits)) r.credits = num(o.credits);
       else r.credits = r.slotCredits;
+      pairLab(sem, r, o);
       save(); render();
     };
     name.append(sel);
@@ -549,9 +564,11 @@ const PROMPT = `You are reading a college course structure, syllabus or registra
 Reply with only JSON in this shape:
 {"semesters":[{"name":"Semester 5","subjects":[{"code":"CS501","name":"Operating Systems","credits":4}],"electives":[{"slot":"Professional Elective I","credits":3,"options":[{"code":"CS511","name":"Data Mining","credits":3}]}]}],"gradeScale":[{"grade":"O","points":10}]}
 Rules:
-- "subjects" are compulsory courses, including every lab or practical that is listed with its own code or credits. "electives" has one entry per elective slot the student must fill.
-- Elective labs count too. If the student chooses a lab (elective lab, lab paired with an elective subject, open elective lab), give it its own "electives" entry, with a slot name containing "Lab" and every lab option. This applies even when the lab has no slot row of its own but each elective option has a matching lab.
-- Look through every page and table for lab options before answering.
+- "subjects" are courses with no choice: core, hard core, professional core and compulsory courses, including their labs. Never list them as options.
+- "electives" has one entry per place where the student chooses: electives AND semi core (soft core) subjects. Use the document's own wording for "slot".
+- A course is a choice only if the document shows it as one. Do not turn every row into an elective.
+- When chosen subjects have labs, give the lab its own "electives" entry, with a slot name containing "Lab" and every lab option, even if the lab has no slot row of its own.
+- Look through every page and table for the lab options before answering.
 - Elective choices are often listed on a different page or table from the slot. Match each slot with its full list of options.
 - Copy credits from the document. Use the credit column (C), not hours (L, T, P). If a credit value is not shown, use null. Never guess.
 - Keep non-credit courses with credits 0.
@@ -594,10 +611,14 @@ async function ocrLines(image){
 }
 const ROMAN = {i:1,ii:2,iii:3,iv:4,v:5,vi:6,vii:7,viii:8};
 const toNum = v => v ? (ROMAN[v.toLowerCase()] || Number(v)) : 0;
+// Semi core (soft core) and elective subjects are chosen by the student. Core subjects are not.
+const CHOICE = /\belectives?\b|\b(semi|soft)[\s-]*core\b/i;
+const isLab = text => /\blab(oratory)?\b|practical/i.test(text);
 function electiveKey(text){
-  const type = (text.match(/\b(professional|open|program(?:me)?|department(?:al)?|core|free|general)\b/i)||[''])[0].slice(0,4).toLowerCase();
-  const n = text.match(/elective(?:\s*(?:lab(?:oratory)?|course|subject))?\s*[-–:]?\s*\(?\b(viii|vii|vi|iv|v|iii|ii|i|[1-8])\b/i);
-  return {type, lab:/\blab(oratory)?\b|practical/i.test(text), n:toNum(n?.[1])};
+  const type = /\b(semi|soft)[\s-]*core/i.test(text) ? 'semi'
+    : (text.match(/\b(professional|open|program(?:me)?|department(?:al)?|free|general)\b/i)||[''])[0].slice(0,4).toLowerCase();
+  const n = text.match(/(?:electives?|core)(?:\s*(?:lab(?:oratory)?|course|subject))?\s*[-–:]?\s*\(?\b(viii|vii|vi|iv|v|iii|ii|i|[1-8])\b/i);
+  return {type, lab:isLab(text), n:toNum(n?.[1])};
 }
 function parseLine(line){
   let t = line.replace(/[|\[\]_]+/g,' ').replace(/\s+/g,' ').trim().replace(/^\(?\d{1,2}[.)]?\s+/, '');
@@ -610,38 +631,63 @@ function parseLine(line){
   return {code, name, credits: nums.length ? nums[nums.length-1] : null};
 }
 function parseSyllabus(lines, hint){
-  const sems = [], groups = [];
+  const sems = [], groups = [], cores = new Set(), choices = new Set();
   let sem = null, group = null;
   const current = () => sem || (sems.push(sem = {name:'My subjects', subjects:[], electives:[]}), sem);
+  const endList = () => { if(group?.options.length) group = null; };   // a list with nothing in it yet is still being introduced
+  const id = c => `${(c.code || c.name).toLowerCase()}|${isLab(c.name)}`;
   for(const line of lines){
     const head = line.match(/\b(?:semester|sem)\b\s*[-–:.]?\s*\b(viii|vii|vi|iv|v|iii|ii|i|[1-8])\b/i);
     if(head && line.length < 60){
       const n = toNum(head[1]);
       sem = sems.find(x=>x.n===n) || (sems.push({n, name:`Semester ${n}`, subjects:[], electives:[]}), sems[sems.length-1]);
-      group = null; continue;
+      group = null;
+      if(!CHOICE.test(line)) continue;
     }
-    if(/\b(total|l\s+t\s+p|course (code|title|name)|subject (code|name))\b/i.test(line)) continue;
-    const row = parseLine(line);
-    if(/elective/i.test(row.name)){
-      // a row with credits is a slot to fill; a heading without them starts a list of choices
-      if(row.credits !== null && !/list of/i.test(line)){ current().electives.push({slot:row.name, credits:row.credits, key:electiveKey(row.name)}); group = null; }
+    if(/\b(total|l\s+t\s+p|course (code|title|name)|subject (code|name))\b/i.test(line)){ endList(); continue; }
+    const row = parseLine(line), numbered = /^\s*\(?\d{1,2}[.)]?\s+/.test(line);
+    const bare = row.credits === null && !row.code && !numbered;       // looks like a heading, not a table row
+    if(CHOICE.test(row.name)){
+      if(/\b(students?|shall|must|should|will|may)\b/i.test(row.name) || row.name.length > 80) continue;  // a note, not a heading
+      if(!bare && !/list of/i.test(line)){ current().electives.push({slot:row.name, credits:row.credits, key:electiveKey(row.name)}); group = null; }
       else groups.push(group = {title:row.name, key:electiveKey(row.name), options:[]});
       continue;
     }
+    if(bare && /\b(core|compulsory|mandatory|foundation)\b/i.test(row.name)){ group = null; continue; }
     if(!/[a-z]{3}/i.test(row.name) || row.name.length > 90 || (!row.code && row.credits===null)) continue;
-    const item = {code:row.code, name:row.name, credits:row.credits};
-    if(group) group.options.push(item); else current().subjects.push(item);
+    const item = {code:row.code, name:row.name, credits:row.credits}, key = id(item);
+    // The first place a course appears decides what it is, so repeats on detail pages are ignored.
+    if(group){
+      if(!cores.has(key) && !group.options.some(o=>id(o)===key)){ group.options.push(item); choices.add(key); }
+    } else if(!cores.has(key) && !choices.has(key)){ current().subjects.push(item); cores.add(key); }
+  }
+  // Labs listed together with theory options get their own list.
+  for(const g of [...groups]){
+    if(g.key.lab) continue;
+    const labs = g.options.filter(o=>isLab(o.name));
+    if(!labs.length || labs.length === g.options.length) continue;
+    g.options = g.options.filter(o=>!isLab(o.name));
+    groups.push({title:`${g.title} Lab`, key:{...g.key, lab:true}, options:labs, parent:g});
   }
   const usable = groups.filter(g=>g.options.length), used = new Set();
-  const fits = (a,b) => a.lab===b.lab && (!a.type || !b.type || a.type===b.type);
+  const fits = (a,b) => a.lab===b.lab && (a.type===b.type || (a.type!=='semi' && b.type!=='semi' && (!a.type || !b.type)));
   for(const slot of sems.flatMap(x=>x.electives)){
     const k = slot.key;
     const match = usable.find(g=>fits(k,g.key) && g.key.n===k.n) || usable.find(g=>fits(k,g.key) && !g.key.n);
     slot.options = match ? match.options : [];
+    slot.group = match;
+    slot.credits ??= match?.options[0]?.credits ?? null;
     if(match) used.add(match);
   }
-  // lists that no slot row asked for still need a dropdown
-  for(const g of usable.filter(g=>!used.has(g))) current().electives.push({slot:g.title, credits:g.options[0].credits, options:g.options});
+  // Lists that no slot row asked for still need a dropdown; a lab list sits next to its theory subject.
+  for(const g of usable.filter(g=>!used.has(g))){
+    const entry = {slot:g.title, credits:g.options[0].credits, options:g.options, group:g};
+    const home = g.parent && sems.find(x=>x.electives.some(e=>e.group===g.parent));
+    if(home){
+      const at = home.electives.findIndex(e=>e.group===g.parent);
+      home.electives.splice(at+1, 0, {...entry, slot:`${home.electives[at].slot} Lab`});
+    } else current().electives.push(entry);
+  }
   const want = toNum(hint.match(/\b(?:semester|sem)\s*[-:]?\s*(viii|vii|vi|iv|v|iii|ii|i|[1-8])\b/i)?.[1]);
   const picked = want ? sems.filter(x=>x.n===want) : [];
   return {semesters: picked.length ? picked : sems, gradeScale:[]};
