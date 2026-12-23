@@ -492,11 +492,108 @@ function load(data){
   return true;
 }
 
+/* ---------- reader for when Claude is not available: runs entirely in the browser ---------- */
+async function pdfLines(doc, n){
+  const items = (await (await doc.getPage(n)).getTextContent()).items.filter(t=>t.str.trim());
+  const rows = [];
+  for(const t of items.sort((a,b)=>b.transform[5]-a.transform[5] || a.transform[4]-b.transform[4])){
+    const y = t.transform[5], row = rows[rows.length-1];
+    if(row && Math.abs(row.y-y) < 4) row.items.push(t); else rows.push({y, items:[t]});
+  }
+  return rows.map(r=>r.items.sort((a,b)=>a.transform[4]-b.transform[4]).map(t=>t.str).join(' '));
+}
+let ocrWorker = null;
+async function ocrLines(image){
+  if(!window.Tesseract) await new Promise((res,rej)=>document.head.append(el('script', {src:'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js', onload:res, onerror:()=>rej(new Error('The photo reader did not load. Check your connection.'))})));
+  ocrWorker ||= await Tesseract.createWorker('eng');
+  return (await ocrWorker.recognize(image)).data.text.split('\n');
+}
+const ROMAN = {i:1,ii:2,iii:3,iv:4,v:5,vi:6,vii:7,viii:8};
+const toNum = v => v ? (ROMAN[v.toLowerCase()] || Number(v)) : 0;
+function electiveKey(text){
+  const type = (text.match(/\b(professional|open|program(?:me)?|department(?:al)?|core|free|general)\b/i)||[''])[0].slice(0,4).toLowerCase();
+  const n = text.match(/elective(?:\s*(?:lab(?:oratory)?|course|subject))?\s*[-–:]?\s*\(?\b(viii|vii|vi|iv|v|iii|ii|i|[1-8])\b/i);
+  return {type, lab:/\blab(oratory)?\b|practical/i.test(text), n:toNum(n?.[1])};
+}
+function parseLine(line){
+  let t = line.replace(/[|\[\]_]+/g,' ').replace(/\s+/g,' ').trim().replace(/^\(?\d{1,2}[.)]?\s+/, '');
+  const code = (t.match(/^([A-Z]{2,6}[- ]\d{2,4}[A-Z]?|(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9-]{4,12})(?=\s)/)||[''])[0];
+  t = t.slice(code.length).trim();
+  // numbers at the end of a row are hours, credits and marks; marks are larger than 12
+  const tail = t.match(/(?:\s+(?:\d{1,3}(?:\.\d)?|[-–]))+$/)?.[0] || '';
+  const nums = tail.trim().split(/\s+/).filter(Boolean).map(Number).filter(v=>Number.isFinite(v) && v<=12);
+  const name = t.slice(0, t.length-tail.length).replace(/(?<=[a-z])\d{2,}$/,'').replace(/^[-–:.\s]+|[-–:.\s]+$/g,'');
+  return {code, name, credits: nums.length ? nums[nums.length-1] : null};
+}
+function parseSyllabus(lines, hint){
+  const sems = [], groups = [];
+  let sem = null, group = null;
+  const current = () => sem || (sems.push(sem = {name:'My subjects', subjects:[], electives:[]}), sem);
+  for(const line of lines){
+    const head = line.match(/\b(?:semester|sem)\b\s*[-–:.]?\s*\b(viii|vii|vi|iv|v|iii|ii|i|[1-8])\b/i);
+    if(head && line.length < 60){
+      const n = toNum(head[1]);
+      sem = sems.find(x=>x.n===n) || (sems.push({n, name:`Semester ${n}`, subjects:[], electives:[]}), sems[sems.length-1]);
+      group = null; continue;
+    }
+    if(/\b(total|l\s+t\s+p|course (code|title|name)|subject (code|name))\b/i.test(line)) continue;
+    const row = parseLine(line);
+    if(/elective/i.test(row.name)){
+      // a row with credits is a slot to fill; a heading without them starts a list of choices
+      if(row.credits !== null && !/list of/i.test(line)){ current().electives.push({slot:row.name, credits:row.credits, key:electiveKey(row.name)}); group = null; }
+      else groups.push(group = {title:row.name, key:electiveKey(row.name), options:[]});
+      continue;
+    }
+    if(!/[a-z]{3}/i.test(row.name) || row.name.length > 90 || (!row.code && row.credits===null)) continue;
+    const item = {code:row.code, name:row.name, credits:row.credits};
+    if(group) group.options.push(item); else current().subjects.push(item);
+  }
+  const usable = groups.filter(g=>g.options.length), used = new Set();
+  const fits = (a,b) => a.lab===b.lab && (!a.type || !b.type || a.type===b.type);
+  for(const slot of sems.flatMap(x=>x.electives)){
+    const k = slot.key;
+    const match = usable.find(g=>fits(k,g.key) && g.key.n===k.n) || usable.find(g=>fits(k,g.key) && !g.key.n);
+    slot.options = match ? match.options : [];
+    if(match) used.add(match);
+  }
+  // lists that no slot row asked for still need a dropdown
+  for(const g of usable.filter(g=>!used.has(g))) current().electives.push({slot:g.title, credits:g.options[0].credits, options:g.options});
+  const want = toNum(hint.match(/\b(?:semester|sem)\s*[-:]?\s*(viii|vii|vi|iv|v|iii|ii|i|[1-8])\b/i)?.[1]);
+  const picked = want ? sems.filter(x=>x.n===want) : [];
+  return {semesters: picked.length ? picked : sems, gradeScale:[]};
+}
+async function scanOnDevice(files){
+  $('scan').disabled = $('files').disabled = true; $('scan').hidden = true;
+  try{
+    status('Reading on your device…');
+    const lines = [];
+    for(const f of files){
+      if(f.type==='application/pdf' || /\.pdf$/i.test(f.name)){
+        const {doc, pages} = await readPdf(f);
+        const scanned = pages.join('').replace(/\s/g,'').length < 100 * pages.length;
+        for(let n=1; n<=doc.numPages; n++){
+          if(!scanned) lines.push(...await pdfLines(doc,n));
+          else if(n<=8){ status(`Reading scanned page ${n}…`); lines.push(...await ocrLines(await pageImage(doc,n))); }
+        }
+      } else if(f.type.startsWith('image/')){
+        status('Reading your photo. The first time takes longer…');
+        lines.push(...await ocrLines(f));
+      }
+    }
+    if(!load(parseSyllabus(lines, $('hint').value))) return status('No subjects found. Try a clearer photo of the subject table, or tap “Type it”.', true);
+    status('Done. This reader can make mistakes, so check every subject and credit.');
+  }catch(e){
+    status(e?.message || 'Could not read the file.', true);
+  }finally{
+    $('scan').disabled = $('files').disabled = false; $('scan').hidden = false;
+  }
+}
+
 async function scan(){
   const files = [...$('files').files];
   if(!files.length) return;
   const sample = await window.claude?.use?.('sample');
-  if(!sample) return status('Reading files works only on claude.ai. Tap “Type it” instead.', true);
+  if(!sample) return scanOnDevice(files);
   $('scan').disabled = $('files').disabled = true; $('scan').hidden = true; $('stop').hidden = false; ctl = new AbortController();
   const signal = ctl.signal;
   try{
@@ -585,8 +682,6 @@ function start(data){
   }catch{}
   renderScale(); renderPrev(); renderFuture(); render();
 }
-// Outside claude.ai there is no file reader, so offer typing only.
-if(!window.claude){ $('drop').hidden = true; $('hint').hidden = true; document.querySelector('#landing p').textContent = 'type · pick · flex'; }
 window.claude?.hot?.snapshot(()=>state);
 window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data);
 </script>
