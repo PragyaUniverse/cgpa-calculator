@@ -217,7 +217,7 @@ button.primary:active{transform:translate(4px,4px);box-shadow:0 0 0 var(--lime)}
 <div data-panel="calc">
   <section class="card">
     <p><b>Calculator</b></p>
-    <input id="screen" inputmode="none" autocomplete="off" aria-label="Calculation">
+    <input id="screen" autocomplete="off" placeholder="0" aria-label="Calculation">
     <p id="answer" role="status"></p>
     <div class="keys" id="keys"></div>
   </section>
@@ -473,7 +473,7 @@ for(const [id,k] of Object.entries(PREV)) $(id).oninput = function(){ (state.pre
 /* ---------- calculator ---------- */
 /* + - * / and brackets, worked out without eval. Returns null if the sum is incomplete or invalid. */
 function calculate(text){
-  const t = text.replace(/×/g,'*').replace(/÷/g,'/').replace(/−/g,'-').replace(/\s/g,'').match(/\d*\.?\d+|\d+\.|./g) || [];
+  const t = text.replace(/[×xX]/g,'*').replace(/÷/g,'/').replace(/−/g,'-').replace(/\s/g,'').match(/\d*\.?\d+|\d+\.|./g) || [];
   let i = 0;
   const sum = () => { let v = product(); while(t[i]==='+' || t[i]==='-') v = t[i++]==='+' ? v+product() : v-product(); return v; };
   const product = () => { let v = value(); while(t[i]==='*' || t[i]==='/') v = t[i++]==='*' ? v*value() : v/value(); return v; };
@@ -503,7 +503,20 @@ function press(key){
 ['C','(',')','÷','7','8','9','×','4','5','6','−','1','2','3','+','0','.','⌫','='].forEach(k=>
   $('keys').append(el('button', {textContent:k, className:k==='=' ? 'primary' : '', ariaLabel:k==='⌫' ? 'Delete' : k==='C' ? 'Clear' : k, onclick(){ press(k); }})));
 $('screen').oninput = preview;
-$('screen').onkeydown = e => { if(e.key==='Enter') press('='); };
+$('screen').onkeydown = e => { if(e.key==='Enter') press('='); else if(e.key==='Escape') press('C'); };
+$('keys').onmousedown = e => e.preventDefault();   // so Enter means "=" after clicking a key
+// On the Calc tab, typing works without clicking the display first.
+const KEYBOARD = {'*':'×', x:'×', X:'×', '/':'÷', '-':'−', ',':'.', c:'C', C:'C', Escape:'C', Delete:'C', Backspace:'⌫', Enter:'=', '=':'='};
+addEventListener('keydown', e => {
+  if(e.ctrlKey || e.metaKey || e.altKey || !$('landing').hidden || $('screen').closest('[data-panel]').hidden) return;
+  if(e.target.closest('input, select, textarea')) return;
+  const button = e.target.closest('button');
+  if(e.key==='Enter' && button && button.dataset.tab!=='calc') return;    // Enter still presses other buttons
+  const key = KEYBOARD[e.key] || (/^[0-9+().]$/.test(e.key) ? e.key : null);
+  if(!key) return;
+  e.preventDefault();
+  press(key);
+});
 
 /* ---------- reading files ---------- */
 async function readPdf(file){
