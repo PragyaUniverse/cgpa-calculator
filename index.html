@@ -396,6 +396,12 @@ function rowEl(sem, r){
   const name = el('div', {className:'name'});
   if(r.options){
     name.append(el('span', {className:'tag', textContent:r.slot || 'Elective'}));
+    if(!r.options.length){
+      name.append(el('input', {placeholder:'Type options: AI, Cloud, Data Mining', ariaLabel:'Type the options for this subject, separated by commas', onchange(){
+        r.options = this.value.split(',').map(x=>x.trim()).filter(Boolean).map(x=>({code:'', name:x}));
+        save(); render();
+      }}));
+    }
     const taken = new Set(state.sems.flatMap(s=>s.rows).filter(x=>x!==r && x.options && x.name).map(x=>x.name));
     const sel = el('select', {ariaLabel:'Choose elective'});
     sel.append(el('option', {value:'', textContent:'Choose your subject…'}));
@@ -411,7 +417,7 @@ function rowEl(sem, r){
       pairLab(sem, r, o);
       save(); render();
     };
-    name.append(sel);
+    if(r.options.length) name.append(sel);
     if(r.choice==='other') name.append(el('input', {value:r.name, placeholder:'Elective name', oninput(){ r.name=this.value; save(); }}));
   } else {
     const kind = r.lab ? 'Lab name' : 'Subject name';
@@ -444,6 +450,7 @@ function render(){
     sem.rows.forEach(r=>card.append(rowEl(sem,r)));
     card.append(el('div', {className:'bar'},
       el('button', {textContent:'＋ Subject', onclick(){ sem.rows.push({name:'',credits:3,grade:''}); save(); render(); }}),
+      el('button', {textContent:'＋ Elective', onclick(){ sem.rows.push({slot:'Elective', options:[], choice:'', name:'', credits:3, slotCredits:3, grade:''}); save(); render(); }}),
       el('button', {textContent:'Lab', onclick(){ sem.rows.push({lab:true,name:'',credits:1,grade:''}); save(); render(); }})));
     root.append(card);
   });
@@ -620,8 +627,19 @@ function electiveKey(text){
   const n = text.match(/(?:electives?|core)(?:\s*(?:lab(?:oratory)?|course|subject))?\s*[-–:]?\s*\(?\b(viii|vii|vi|iv|v|iii|ii|i|[1-8])\b/i);
   return {type, lab:isLab(text), n:toNum(n?.[1])};
 }
+// serial numbers and bullets in front of a list item: 1.  (2)  a)  iv)  •  -
+const LIST_MARK = /^\s*(?:\(?\d{1,2}[.)]?|\(?(?:[a-h]|i{1,3}|iv|vi{0,3})\)|[•●▪◦*–-])\s+/;
+// options written beside the slot, e.g. "Elective I (Data Mining / Cloud Computing)"
+function inlineOptions(line){
+  const found = (line.match(/\(([^()]*[,\/;][^()]*)\)/) || line.match(/:\s*(.+[,\/;].+)$/))?.[1] || '';
+  const names = found.split(/\s*(?:[,\/;]|\bor\b)\s*/).map(x=>x.trim()).filter(x=>/[a-z]{2}/i.test(x) && !/^(theory|practical|lab|credits?.*)$/i.test(x));
+  return names.length > 1 ? names.map(name=>({code:'', name, credits:null})) : null;
+}
+// a short capitalised line inside an elective list, with no code or credits beside it
+const looksLikeTitle = name => /^[A-Z][A-Za-z0-9&()'.+# -]*[A-Za-z0-9)+#]$/.test(name) && name.split(' ').length <= 9
+  && !/\b(department|university|college|institute|faculty|school|syllabus|regulation|page|scheme|curriculum|semester|total|note|courses?|credits?|code|title|category)\b/i.test(name);
 function parseLine(line){
-  let t = line.replace(/[|\[\]_]+/g,' ').replace(/\s+/g,' ').trim().replace(/^\(?\d{1,2}[.)]?\s+/, '');
+  let t = line.replace(/[|\[\]_]+/g,' ').replace(/\s+/g,' ').trim().replace(LIST_MARK, '');
   const code = (t.match(/^([A-Z]{2,6}[- ]\d{2,4}[A-Z]?|(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9-]{4,12})(?=\s)/)||[''])[0];
   t = t.slice(code.length).trim();
   // numbers at the end of a row are hours, credits and marks; marks are larger than 12
@@ -645,16 +663,23 @@ function parseSyllabus(lines, hint){
       if(!CHOICE.test(line)) continue;
     }
     if(/\b(total|l\s+t\s+p|course (code|title|name)|subject (code|name))\b/i.test(line)){ endList(); continue; }
-    const row = parseLine(line), numbered = /^\s*\(?\d{1,2}[.)]?\s+/.test(line);
+    const row = parseLine(line), numbered = LIST_MARK.test(line);
     const bare = row.credits === null && !row.code && !numbered;       // looks like a heading, not a table row
+    if(/^page\b/i.test(row.name)) continue;
     if(CHOICE.test(row.name)){
       if(/\b(students?|shall|must|should|will|may)\b/i.test(row.name) || row.name.length > 80) continue;  // a note, not a heading
-      if(!bare && !/list of/i.test(line)){ current().electives.push({slot:row.name, credits:row.credits, key:electiveKey(row.name)}); group = null; }
+      const inline = inlineOptions(line);
+      if(inline){
+        const title = row.name.split(/[(:]/)[0].trim() || row.name;
+        current().electives.push({slot:title, credits:row.credits, key:electiveKey(title), options:inline});
+        group = null;
+      }
+      else if(!bare && !/list of/i.test(line)){ current().electives.push({slot:row.name, credits:row.credits, key:electiveKey(row.name)}); group = null; }
       else groups.push(group = {title:row.name, key:electiveKey(row.name), options:[]});
       continue;
     }
     if(bare && /\b(core|compulsory|mandatory|foundation)\b/i.test(row.name)){ group = null; continue; }
-    if(!/[a-z]{3}/i.test(row.name) || row.name.length > 90 || (!row.code && row.credits===null)) continue;
+    if(!/[a-z]{3}/i.test(row.name) || row.name.length > 90 || (!row.code && row.credits===null && !(group && (numbered || looksLikeTitle(row.name))))) continue;
     const item = {code:row.code, name:row.name, credits:row.credits}, key = id(item);
     // The first place a course appears decides what it is, so repeats on detail pages are ignored.
     if(group){
@@ -672,6 +697,7 @@ function parseSyllabus(lines, hint){
   const usable = groups.filter(g=>g.options.length), used = new Set();
   const fits = (a,b) => a.lab===b.lab && (a.type===b.type || (a.type!=='semi' && b.type!=='semi' && (!a.type || !b.type)));
   for(const slot of sems.flatMap(x=>x.electives)){
+    if(slot.options) continue;
     const k = slot.key;
     const match = usable.find(g=>fits(k,g.key) && g.key.n===k.n) || usable.find(g=>fits(k,g.key) && !g.key.n);
     slot.options = match ? match.options : [];
